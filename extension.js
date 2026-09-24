@@ -26,6 +26,7 @@ export const MonitorFeatures = Object.freeze({
     UNDERSCANNING: "underscanning",
     COLOR_MODE: "color-mode",
     SUPPORTED_COLOR_MODES: "supported-color-modes",
+    REFRESH_RATE_MODE: "refresh-rate-mode",
 });
 
 
@@ -199,22 +200,36 @@ export default class QuickSettingsResolutionAndRefreshRateExtension extends Exte
         return this.monitorsConfig.get(monitorName)[MonitorConfigParameters.RESOLUTION].find(item => item.isCurrent === true);
     }
 
-    // generates string in format - "{resolution.horizontally}x{resolution.vertically}@{refreshRate.value}"
+    // generates the mode value string in format - "{resolution.horizontally}x{resolution.vertically}@{refreshRate.value}"
+    // (with a "+vrr" suffix when the monitor is currently using a VRR mode)
     _generateMonitorConfigStringFor(monitorName, monitorConfigElement, monitorConfigParameter) {
         if (monitorConfigParameter === MonitorConfigParameters.RESOLUTION) {
             let currentRefreshRateConfig = monitorConfigElement[MonitorConfigParameters.REFRESH_RATE].find(item => item.isCurrent === true);
             if (!currentRefreshRateConfig) {
                 currentRefreshRateConfig = monitorConfigElement[MonitorConfigParameters.REFRESH_RATE][0];
             }
-            return `${monitorConfigElement.horizontally}x${monitorConfigElement.vertically}@${currentRefreshRateConfig.value}`;
+            return this._getMonitorModeValueFor(monitorName, monitorConfigElement, currentRefreshRateConfig);
         } else if (monitorConfigParameter === MonitorConfigParameters.REFRESH_RATE) {
             const currentResolutionConfig = this.getCurrentResolutionConfigByMonitorName(monitorName);
-            return `${currentResolutionConfig.horizontally}x${currentResolutionConfig.vertically}@${monitorConfigElement.value}`;
+            return this._getMonitorModeValueFor(monitorName, currentResolutionConfig, monitorConfigElement);
         }
 
         // return current values by default, for cases where we change features
         const [currentResolutionConfig, currentRefreshRateConfig] = this.getCurrentResolutionAndRefreshRateConfigByMonitorName(monitorName);
-        return `${currentResolutionConfig.horizontally}x${currentResolutionConfig.vertically}@${currentRefreshRateConfig.value}`;
+        return this._getMonitorModeValueFor(monitorName, currentResolutionConfig, currentRefreshRateConfig);
+    }
+
+    _getMonitorModeValueFor(monitorName, resolutionConfig, refreshRateConfig) {
+        const [, currentRefreshRateConfig] = this.getCurrentResolutionAndRefreshRateConfigByMonitorName(monitorName);
+
+        let modeValue = refreshRateConfig.fixedMode.value;
+        if (refreshRateConfig.vrrMode.value) {
+            if (refreshRateConfig.vrrMode.enabled || currentRefreshRateConfig?.vrrMode.enabled) {
+                modeValue = refreshRateConfig.vrrMode.value;
+            }
+        }
+
+        return modeValue;
     }
 
     _updateMonitorsConfig() {
@@ -246,8 +261,12 @@ export default class QuickSettingsResolutionAndRefreshRateExtension extends Exte
 
             const resolutions = [];
             details[1].forEach((el) => {
-                let isCurrent = el[6]["is-current"]?.unpack() == true ?? false;
-                let isPreferred = el[6]["is-preferred"]?.unpack() == true ?? false;
+                const modeValue = el[0];
+                const modeProperties = el[6];
+
+                let isCurrent = modeProperties["is-current"]?.unpack() == true ?? false;
+                let isPreferred = modeProperties["is-preferred"]?.unpack() == true ?? false;
+                let isVrr = modeProperties[MonitorFeatures.REFRESH_RATE_MODE]?.unpack() == "variable" ?? false;
 
                 let resolution = {
                     "horizontally": el[1],
@@ -259,7 +278,19 @@ export default class QuickSettingsResolutionAndRefreshRateExtension extends Exte
                 let refreshRate = {
                     "value": el[3].toFixed(3),
                     "isCurrent": isCurrent,
-                    "isPreferred": isPreferred
+                    "isPreferred": isPreferred,
+                    "fixedMode": {
+                        // true when the fixed refresh rate mode is the currently active one
+                        "enabled": isCurrent && !isVrr,
+                        // mode value as reported by mutter, null when this variant is not available
+                        "value": isVrr ? null : modeValue
+                    },
+                    "vrrMode": {
+                        // true when the VRR variant is the currently active one
+                        "enabled": isCurrent && isVrr,
+                        // mode value as reported by mutter, null when this variant is not available
+                        "value": isVrr ? modeValue : null
+                    }
                 };
 
                 let savedResolution = resolutions.find(item => item["horizontally"] === resolution["horizontally"] && item["vertically"] === resolution["vertically"]);
@@ -274,7 +305,21 @@ export default class QuickSettingsResolutionAndRefreshRateExtension extends Exte
 
                 let savedRefreshRate = resolution[MonitorConfigParameters.REFRESH_RATE].find(item => item["value"] === refreshRate["value"]);
                 if (savedRefreshRate) {
-                    if (isCurrent) savedRefreshRate["isCurrent"] = isCurrent
+                    // Mutter reports each refresh rate as two separate modes
+                    if (isVrr) {
+                        savedRefreshRate["vrrMode"]["value"] = modeValue;
+                    } else {
+                        savedRefreshRate["fixedMode"]["value"] = modeValue;
+                    }
+
+                    if (isCurrent) {
+                        savedRefreshRate["isCurrent"] = isCurrent
+                        if (isVrr) {
+                            savedRefreshRate["vrrMode"]["enabled"] = true;
+                        } else {
+                            savedRefreshRate["fixedMode"]["enabled"] = true;
+                        }
+                    }
                     if (isPreferred) savedRefreshRate["isPreferred"] = isPreferred
                 } else {
                     resolution[MonitorConfigParameters.REFRESH_RATE].push(refreshRate);

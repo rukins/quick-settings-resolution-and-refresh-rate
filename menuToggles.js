@@ -191,7 +191,8 @@ export const RefreshRateMenuToggle = GObject.registerClass(
         }
 
         _getMonitorConfigElementName(monitorConfigElement) {
-            return monitorConfigElement.value;
+            const vrrMark = monitorConfigElement.vrrMode.enabled ? _(" (VRR)") : "";
+            return `${monitorConfigElement.value}${vrrMark}`;
         }
     }
 );
